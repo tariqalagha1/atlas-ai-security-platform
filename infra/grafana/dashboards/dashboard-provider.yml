@@ -1,0 +1,13 @@
+apiVersion: 1
+
+providers:
+  - name: "AISP Dashboards"
+    orgId: 1
+    folder: "AISP Platform"
+    type: file
+    disableDeletion: true
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      path: /etc/grafana/provisioning/dashboards
+      foldersFromFilesStructure: true

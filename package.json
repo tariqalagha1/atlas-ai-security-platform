@@ -1,0 +1,20 @@
+{
+  "name": "aisp-platform",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AISP Platform — Autonomous Intelligence & Security Platform",
+  "workspaces": [
+    "packages/*",
+    "services/*"
+  ],
+  "scripts": {
+    "dev": "turbo dev",
+    "build": "turbo build",
+    "test": "turbo test",
+    "lint": "turbo lint",
+    "migrate": "node infra/migrate.js"
+  },
+  "devDependencies": {
+    "turbo": "^2.3.0"
+  }
+}

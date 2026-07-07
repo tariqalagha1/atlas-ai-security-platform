@@ -1,0 +1,17 @@
+# Traefik dynamic configuration
+http:
+  middlewares:
+    security-headers:
+      headers:
+        browserXssFilter: true
+        contentTypeNosniff: true
+        frameDeny: true
+        stsIncludeSubdomains: true
+        stsMaxAge: 31536000
+        stsPreload: true
+        customFrameOptionsValue: "DENY"
+
+    rate-limit:
+      rateLimit:
+        average: 100
+        burst: 50

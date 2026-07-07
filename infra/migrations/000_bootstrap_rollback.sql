@@ -1,0 +1,3 @@
+-- ROLLBACK: 000_bootstrap
+DROP FUNCTION IF EXISTS update_updated_at() CASCADE;
+DROP FUNCTION IF EXISTS uuid_v7() CASCADE;

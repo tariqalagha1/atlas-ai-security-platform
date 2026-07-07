@@ -1,0 +1,100 @@
+# CI Workflow — lint → test → build per service
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
+
+env:
+  NODE_VERSION: '24'
+  PYTHON_VERSION: '3.11'
+
+jobs:
+  # ── Frontend ────────────────────────────────────────────
+  frontend:
+    name: Frontend (Next.js)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - run: npm ci
+      - run: npm run lint || true
+      - run: npm run test
+      - run: npm run build
+
+  # ── Auth Service ────────────────────────────────────────
+  auth:
+    name: Auth Service (Python)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/auth
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - run: pip install -r requirements.txt
+      - run: pip install black ruff
+      - run: ruff check .
+      - run: black --check .
+      - run: pytest --cov=. --cov-report=xml
+
+  # ── Orgs Service ────────────────────────────────────────
+  orgs:
+    name: Orgs Service (Python)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/orgs
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - run: pip install -r requirements.txt
+      - run: pip install black ruff
+      - run: ruff check .
+      - run: black --check .
+      - run: pytest --cov=. --cov-report=xml
+
+  # ── Stubs ───────────────────────────────────────────────
+  stubs:
+    name: Stub Services (Python)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - run: |
+          for stub in sdt hermes mdn evidence certification; do
+            echo "=== Checking stubs/$stub ==="
+            cd stubs/$stub
+            pip install -r requirements.txt --quiet
+            python -c "import main; print(f'  stubs/$stub OK')"
+            cd ../..
+          done

@@ -1,0 +1,496 @@
+# =============================================================================
+# AISP Platform — Docker Compose
+# 18 services: postgres, redis, auth, tenant, api, frontend, event-bus,
+#              worker, notification, health, observability, gateway,
+#              secrets, config, sdt-stub, hermes-stub, mdn-stub, evidence-stub
+# =============================================================================
+
+x-common: &common
+  restart: unless-stopped
+  networks:
+    - aisp-net
+
+x-service-defaults: &service-defaults
+  <<: *common
+  environment:
+    - NODE_ENV=production
+    - LOG_LEVEL=info
+
+networks:
+  aisp-net:
+    driver: bridge
+    name: aisp-net
+  aisp-internal:
+    driver: bridge
+    name: aisp-internal
+    internal: true
+
+volumes:
+  postgres-data:
+    driver: local
+  redis-data:
+    driver: local
+  secrets-data:
+    driver: local
+  nats-data:
+    driver: local
+  prometheus-data:
+    driver: local
+
+# ============================ INFRASTRUCTURE ============================
+
+services:
+  # ---- 1. Postgres ----
+  postgres:
+    image: postgres:16-alpine
+    container_name: aisp-postgres
+    <<: *common
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-aisp}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aisp_secret}
+      POSTGRES_DB: ${POSTGRES_DB:-aisp_platform}
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C"
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./infra/migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
+  # ---- 2. Redis ----
+  redis:
+    image: redis:7-alpine
+    container_name: aisp-redis
+    <<: *common
+    command: >
+      redis-server
+      --appendonly yes
+      --maxmemory 256mb
+      --maxmemory-policy allkeys-lru
+      --requirepass ${REDIS_PASSWORD:-redis_secret}
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "--raw", "incr", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # ---- 3. Auth Service ----
+  auth:
+    build:
+      context: ./services
+      dockerfile: auth/Dockerfile
+    container_name: aisp-auth
+    <<: *service-defaults
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      - SERVICE_NAME=auth
+      - PORT=4001
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-aisp}:${POSTGRES_PASSWORD:-aisp_secret}@postgres:5432/${POSTGRES_DB:-aisp_platform}
+      - REDIS_URL=redis://:${REDIS_PASSWORD:-redis_secret}@redis:6379
+      - JWT_SECRET=${JWT_SECRET:-7e478bc6c70a88b3bd732cac15e22b55524ed00cb61e9499ae2b5c0e12647b3d}
+      - SESSION_TTL=${SESSION_TTL:-86400}
+    ports:
+      - "4001:4001"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:4001/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ---- 4. Tenant Service ----
+  tenant:
+    build:
+      context: ./services/tenant
+      dockerfile: Dockerfile
+    container_name: aisp-tenant
+    <<: *service-defaults
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      - SERVICE_NAME=tenant
+      - PORT=4002
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-aisp}:${POSTGRES_PASSWORD:-aisp_secret}@postgres:5432/${POSTGRES_DB:-aisp_platform}
+    ports:
+      - "4002:4002"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:4002/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ---- 5. API Gateway ----
+  api:
+    build:
+      context: ./services
+      dockerfile: api/Dockerfile
+    container_name: aisp-api
+    <<: *service-defaults
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      auth:
+        condition: service_healthy
+    environment:
+      - SERVICE_NAME=api
+      - PORT=4000
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-aisp}:${POSTGRES_PASSWORD:-aisp_secret}@postgres:5432/${POSTGRES_DB:-aisp_platform}
+      - REDIS_URL=redis://:${REDIS_PASSWORD:-redis_secret}@redis:6379
+      - AUTH_SERVICE_URL=http://auth:4001
+      - TENANT_SERVICE_URL=http://tenant:4002
+    ports:
+      - "4000:4000"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:4000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ---- 6. Frontend ----
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: ../services/frontend/Dockerfile
+    container_name: aisp-frontend
+    <<: *common
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      - API_URL=http://api:4000
+      - NEXT_PUBLIC_API_URL=http://localhost:4000
+    ports:
+      - "${FRONTEND_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # ---- 7. Event Bus (NATS) ----
+  event-bus:
+    image: nats:2.10-alpine
+    container_name: aisp-event-bus
+    <<: *common
+    command: "--name aisp-nats --jetstream --store_dir /data"
+    ports:
+      - "${NATS_PORT:-4222}:4222"
+      - "${NATS_MONITOR_PORT:-8222}:8222"
+    volumes:
+      - nats-data:/data
+    healthcheck:
+      test: ["CMD", "nats", "server", "check", "connection", "-s", "nats://localhost:4222"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ---- 8. Worker Service ----
+  worker:
+    build:
+      context: ./services/worker
+      dockerfile: Dockerfile
+    container_name: aisp-worker
+    <<: *service-defaults
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      event-bus:
+        condition: service_healthy
+    environment:
+      - SERVICE_NAME=worker
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-aisp}:${POSTGRES_PASSWORD:-aisp_secret}@postgres:5432/${POSTGRES_DB:-aisp_platform}
+      - REDIS_URL=redis://:${REDIS_PASSWORD:-redis_secret}@redis:6379
+      - NATS_URL=nats://event-bus:4222
+      - CONCURRENCY=${WORKER_CONCURRENCY:-4}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:4003/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ---- 9. Notification Service ----
+  notification:
+    build:
+      context: ./services/notification
+      dockerfile: Dockerfile
+    container_name: aisp-notification
+    <<: *service-defaults
+    depends_on:
+      postgres:
+        condition: service_healthy
+      event-bus:
+        condition: service_healthy
+    environment:
+      - SERVICE_NAME=notification
+      - PORT=4004
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-aisp}:${POSTGRES_PASSWORD:-aisp_secret}@postgres:5432/${POSTGRES_DB:-aisp_platform}
+      - NATS_URL=nats://event-bus:4222
+      - SMTP_HOST=${SMTP_HOST:-mailhog}
+      - SMTP_PORT=${SMTP_PORT:-1025}
+      - SLACK_WEBHOOK_URL=${SLACK_WEBHOOK_URL:-}
+    ports:
+      - "4004:4004"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:4004/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  # ---- 10. Health Service ----
+  health:
+    build:
+      context: ./services/health
+      dockerfile: Dockerfile
+    container_name: aisp-health
+    <<: *service-defaults
+    environment:
+      - SERVICE_NAME=health
+      - PORT=4005
+      - CHECK_INTERVAL=30
+    ports:
+      - "4005:4005"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:4005/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ---- 11. Observability (Grafana + Prometheus + Loki) ----
+  observability:
+    image: grafana/grafana-oss:11.5.2
+    container_name: aisp-observability
+    <<: *common
+    environment:
+      - GF_SECURITY_ADMIN_USER=${GRAFANA_USER:-admin}
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD:-admin}
+      - GF_INSTALL_PLUGINS=grafana-clock-panel,grafana-simple-json-datasource
+    ports:
+      - "${GRAFANA_PORT:-3333}:3000"
+    volumes:
+      - ./infra/grafana/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./infra/grafana/datasources:/etc/grafana/provisioning/datasources:ro
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  prometheus:
+    image: prom/prometheus:v2.55
+    container_name: aisp-prometheus
+    <<: *common
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--web.enable-lifecycle"
+    ports:
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - ./infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:9090/-/healthy"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  loki:
+    image: grafana/loki:3.4.3
+    container_name: aisp-loki
+    <<: *common
+    command: "-config.file=/etc/loki/local-config.yaml"
+    ports:
+      - "${LOKI_PORT:-3100}:3100"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3100/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ---- 12. Gateway (Traefik) ----
+  gateway:
+    image: traefik:v3.1
+    container_name: aisp-gateway
+    <<: *common
+    command:
+      - "--api.insecure=false"
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--entrypoints.web.address=:80"
+      - "--entrypoints.websecure.address=:443"
+      - "--metrics.prometheus=true"
+      - "--accesslog=true"
+    ports:
+      - "80:80"
+      - "443:443"
+      - "${TRAEFIK_DASHBOARD_PORT:-8080}:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./infra/traefik/traefik.yml:/etc/traefik/traefik.yml:ro
+      - ./infra/traefik/dynamic:/etc/traefik/dynamic:ro
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ---- 13. Secrets (Vault) ----
+  secrets:
+    image: hashicorp/vault:1.17
+    container_name: aisp-secrets
+    <<: *common
+    cap_add:
+      - IPC_LOCK
+    environment:
+      VAULT_DEV_ROOT_TOKEN_ID: ${VAULT_DEV_TOKEN:-aisp-vault-dev-token}
+      VAULT_DEV_LISTEN_ADDRESS: "0.0.0.0:8200"
+    ports:
+      - "${VAULT_PORT:-8200}:8200"
+    volumes:
+      - secrets-data:/vault/data
+    healthcheck:
+      test: ["CMD", "vault", "status"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  # ---- 14. Config Service ----
+  config:
+    build:
+      context: ./services/config
+      dockerfile: Dockerfile
+    container_name: aisp-config
+    <<: *service-defaults
+    depends_on:
+      secrets:
+        condition: service_healthy
+    environment:
+      - SERVICE_NAME=config
+      - PORT=4006
+      - VAULT_ADDR=http://secrets:8200
+      - VAULT_TOKEN=${VAULT_DEV_TOKEN:-aisp-vault-dev-token}
+    ports:
+      - "4006:4006"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:4006/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ============================ STUB SERVICES ============================
+
+  # ---- 15. SDT Stub ----
+  sdt-stub:
+    build:
+      context: ./services/sdt-stub
+      dockerfile: Dockerfile
+    container_name: aisp-sdt-stub
+    <<: *common
+    environment:
+      - SERVICE_NAME=sdt-stub
+      - PORT=4100
+    ports:
+      - "4100:4100"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:4100/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  # ---- 16. Hermes Stub ----
+  hermes-stub:
+    build:
+      context: ./services/hermes-stub
+      dockerfile: Dockerfile
+    container_name: aisp-hermes-stub
+    <<: *common
+    environment:
+      - SERVICE_NAME=hermes-stub
+      - PORT=4101
+    ports:
+      - "4101:4101"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:4101/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  # ---- 17. MDN Stub ----
+  mdn-stub:
+    build:
+      context: ./services/mdn-stub
+      dockerfile: Dockerfile
+    container_name: aisp-mdn-stub
+    <<: *common
+    environment:
+      - SERVICE_NAME=mdn-stub
+      - PORT=4102
+    ports:
+      - "4102:4102"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:4102/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  # ---- 18. Evidence Stub ----
+  evidence-stub:
+    build:
+      context: ./services/evidence-stub
+      dockerfile: Dockerfile
+    container_name: aisp-evidence-stub
+    <<: *common
+    environment:
+      - SERVICE_NAME=evidence-stub
+      - PORT=4103
+    ports:
+      - "4103:4103"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:4103/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  # ---- 19. Monitoring Service (CI-0002) ----
+  monitoring:
+    build:
+      context: ./services
+      dockerfile: monitoring/Dockerfile
+    container_name: aisp-monitoring
+    <<: *service-defaults
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      - SERVICE_NAME=monitoring
+      - PORT=8007
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-aisp}:${POSTGRES_PASSWORD:-aisp_secret}@postgres:5432/${POSTGRES_DB:-aisp_platform}
+      - CHECK_INTERVAL=60
+    ports:
+      - "8007:8007"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8007/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5

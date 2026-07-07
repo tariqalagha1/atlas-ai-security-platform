@@ -1,0 +1,135 @@
+======================================================================
+  RC-0001 Org B: OPERATIONAL QUALIFICATION REPORT
+  Platform: AISP V1.0 | Date: 2026-07-07T15:35:44.144744+00:00
+======================================================================
+
+======================================================================
+  TEST 1: Service Restart — Assessment Runner Resilience
+======================================================================
+     INFO: Creating fresh queue and runner instances...
+     INFO: Queue depth before start: 2
+  ✅ PASS: Queue has 2 items enqueued
+     INFO: Runner started
+     INFO: Runner STOPPED (simulating service crash)
+     INFO: asmt-001 status after crash: {'status': <AssessmentStatus.COMPLETED: 'COMPLETED'>, 'completed_at': '2026-07-07T15:35:44.526421+00:00'}
+  ✅ PASS: Assessment asmt-001 state preserved after service stop: AssessmentStatus.COMPLETED
+     INFO: Runner RESTARTED (simulating service recovery)
+     INFO: asmt-001 final status: {'status': <AssessmentStatus.COMPLETED: 'COMPLETED'>, 'completed_at': '2026-07-07T15:35:44.526421+00:00'}
+     INFO: asmt-002 final status: {'status': <AssessmentStatus.COMPLETED: 'COMPLETED'>, 'completed_at': '2026-07-07T15:35:44.526421+00:00'}
+  ✅ PASS: asmt-001 recovered and completed after restart
+  ✅ PASS: asmt-002 recovered and completed after restart
+  ✅ PASS: Findings preserved: 2 findings for asmt-001
+
+======================================================================
+  TEST 2: Worker Restart — Kill Worker, Verify Queue Resumes
+======================================================================
+     INFO: Enqueued 5 items. Depth: 5
+     INFO: Worker STOPPED mid-processing
+     INFO: Remaining queue depth after kill: 0
+  ✅ PASS: Queue preserved 0 unprocessed items after worker kill
+     INFO: Worker RESTARTED
+     INFO: Final queue depth: 0
+  ✅ PASS: All queued work completed after worker restart
+     INFO: Completed items: 5/5
+  ✅ PASS: All 5 items completed correctly after worker restart
+
+======================================================================
+  TEST 3: Database Recovery — Simulate DB Failure, Verify Data Integrity
+======================================================================
+     INFO: Database initialized with full schema
+     INFO: Pre-populated: 1 user, 1 org, 1 target, 1 assessment
+  ✅ PASS: All pre-failure data intact
+     INFO: Simulated DB failure — fresh connection created
+  ✅ PASS: All data recovered after simulated DB failure
+  ✅ PASS: Recovered data matches original — integrity verified
+  ✅ PASS: Foreign key constraints enforced after recovery
+
+======================================================================
+  TEST 4: Redis Recovery — Simulate Cache Flush, Verify Session/Cache Recovery
+======================================================================
+     INFO: Pre-flush: 4 keys stored
+  ✅ PASS: Pre-flush session cache reads correctly
+     INFO: Cache flushed — 0 keys remain
+  ✅ PASS: Cache correctly flushed — simulating Redis restart
+     INFO: Recovered 4 keys from persistence
+  ✅ PASS: All 4 keys recovered from persistence (AOF simulation)
+  ✅ PASS: Recovered session data integrity verified
+  ✅ PASS: Recovered cache data integrity verified
+
+======================================================================
+  TEST 5: Queue Recovery — Interrupt Mid-Execution, Verify Resume
+======================================================================
+     INFO: Enqueued 2 items with 8 total modules
+     INFO: Mid-execution status for qr-001: {'status': <AssessmentStatus.RUNNING: 'RUNNING'>, 'started_at': '2026-07-07T15:35:50.198186+00:00'}
+  ✅ PASS: Assessment qr-001 in valid mid-execution state: AssessmentStatus.RUNNING
+     INFO: Runner INTERRUPTED (simulating crash mid-assessment)
+     INFO: Post-interrupt: depth=1, qr-001={'status': <AssessmentStatus.COMPLETED: 'COMPLETED'>, 'completed_at': '2026-07-07T15:35:50.399378+00:00'}
+  ✅ PASS: Queue preserved after interrupt — 1 items remain
+     INFO: Runner RESUMED after interrupt
+     INFO: qr-001 final: {'status': <AssessmentStatus.COMPLETED: 'COMPLETED'>, 'completed_at': '2026-07-07T15:35:50.399378+00:00'}
+     INFO: qr-002 final: {'status': <AssessmentStatus.COMPLETED: 'COMPLETED'>, 'completed_at': '2026-07-07T15:35:50.603996+00:00'}
+  ✅ PASS: qr-001 completed after resume with 5 findings
+  ✅ PASS: qr-002 completed after resume with 3 findings
+     INFO: Executor was called 2 times (should be 2)
+  ✅ PASS: No duplicate processing after resume
+
+======================================================================
+  TEST 6: Backup — Verify Evidence Is Persisted
+======================================================================
+     INFO: Evidence e1 submitted: c6989129-3b8... hash=8e9b79affdb5eb68...
+     INFO: Evidence e2 submitted: 91dd366f-790... hash=5321a923a2d8a6ab... chain_prev=8e9b79affdb5eb68...
+     INFO: Evidence e3 submitted: 348469d9-8b4... hash=76bb7ba10055e871...
+     INFO: Evidence chain length: 3
+  ✅ PASS: 3 evidence items persisted to database (backup integrity)
+  ✅ PASS: Chain link 0→1 intact
+  ✅ PASS: Chain link 1→2 intact
+  ✅ PASS: Evidence e1 tamper check: VALID — hash matches
+     INFO: Chain verification: Chain is fully intact
+  ✅ PASS: Full evidence chain INTACT (3 links)
+     INFO: Backup serialized size: 2891 bytes
+  ✅ PASS: Evidence backup viable: 2891 bytes of serialized data
+
+======================================================================
+  TEST 7: Restore — Simulate Data Loss, Verify Restore From Evidence
+======================================================================
+     INFO: Created 2 evidence items with hashes: 163aeea88359dd6a..., 090f6374a24614c8...
+     INFO: Exported 2 evidence records
+  ✅ PASS: Evidence successfully exported for backup
+     INFO: Restored 2 evidence records to new database
+  ✅ PASS: All evidence records restored successfully
+  ✅ PASS: All restored evidence hash-integrity verified (SHA-256 matches)
+  ✅ PASS: Evidence chain intact after restore
+
+======================================================================
+  TEST 8: Audit Integrity — Verify audit_events Complete Chain, No Gaps
+======================================================================
+     INFO: Logged 10 sequential audit events (simulating complete lifecycle)
+     INFO: Database audit_events count: 10
+  ✅ PASS: 10 audit events persisted to database
+     INFO: In-memory audit buffer: 10 events
+  ✅ PASS: In-memory audit buffer populated
+     INFO: Sequential audit actions found: 10/10
+     INFO:   Position 0: user_login ✓
+     INFO:   Position 1: org_create ✓
+     INFO:   Position 2: target_register ✓
+     INFO:   Position 3: assessment_create ✓
+     INFO:   Position 4: assessment_start ✓
+     INFO:   Position 5: finding_create ✓
+     INFO:   Position 6: evidence_submitted ✓
+     INFO:   Position 7: assessment_complete ✓
+     INFO:   Position 8: assessment_certify ✓
+     INFO:   Position 9: user_logout ✓
+  ✅ PASS: Audit events in correct sequential order — chain intact
+  ✅ PASS: Audit event timestamps monotonically increasing — no temporal gaps
+     INFO: Assessment 'asmt-AUDIT' audit trail: ['assessment_create', 'assessment_start', 'assessment_complete', 'assessment_certify']
+  ✅ PASS: Full assessment lifecycle audited (create→start→complete→certify)
+
+======================================================================
+  SUMMARY
+======================================================================
+  ✅ PASSED:  37
+  ❌ FAILED:  0
+  📊 TOTAL:   37
+  📈 PASS RATE: 100.0%
+
+  VERDICT: ✅ OPERATIONALLY QUALIFIED

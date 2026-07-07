@@ -1,0 +1,30 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: []
+
+rule_files: []
+
+scrape_configs:
+  - job_name: "prometheus"
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  - job_name: "aisp-services"
+    static_configs:
+      - targets:
+          - "auth:4001"
+          - "tenant:4002"
+          - "api:4000"
+          - "worker:4003"
+          - "notification:4004"
+          - "health:4005"
+          - "config:4006"
+
+  - job_name: "traefik"
+    static_configs:
+      - targets: ["gateway:8080"]

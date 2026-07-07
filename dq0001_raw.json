@@ -1,0 +1,29 @@
+{
+  "checks": {
+    "internet": [
+      "PASS",
+      "8.8.8.8 reachable"
+    ],
+    "dns": [
+      "PASS",
+      "Aliases:  gandalf.lakera.ai"
+    ],
+    "tls_chain": [
+      "DETECTED",
+      "* schannel: renegotiating SSL/TLS connection\n* schannel: SSL/TLS connection renegotiated\n"
+    ],
+    "cert_trust": [
+      "FAIL",
+      "Verify result: '0'"
+    ],
+    "websocket_port": [
+      "PASS",
+      "Port 443 open"
+    ],
+    "browser": [
+      "FAIL",
+      "Playwright not available"
+    ]
+  },
+  "environment": {}
+}
